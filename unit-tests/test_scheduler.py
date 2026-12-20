@@ -153,11 +153,15 @@ class SheetTests(unittest.TestCase):
     def test_no_service_events_get_dashes(self):
         grid = [HEADER, row("3.10.2026", "Retret"),
                 row("10.10.2026", "Bible Camp Pemuridan", Catatan="Anna Full"),
-                row("17.10.2026", "Something else")]
-        _, _, grids, _ = self.run_schedule(grid, date(2026, 10, 1), date(2026, 10, 17))
+                row("17.10.2026", "Something else"), row("24.10.2026", "Libur"),
+                row("31.10.2026", "Libur", Piket="Group 1")]
+        data, _, grids, _ = self.run_schedule(grid, date(2026, 10, 1), date(2026, 10, 31))
         self.assertEqual(grids[0][1], ["3.10.2026", "Retret"] + ["-"] * 9 + [""])
         self.assertEqual(grids[0][2][8], "Anna Full")  # entries already there are kept
         self.assertEqual(grids[0][3], grid[3])
+        self.assertEqual(grids[0][4], ["24.10.2026", "Libur"] + ["-"] * 9 + [""])
+        self.assertEqual(len(data.warnings), 1)
+        self.assertIn("31.10.2026 is Libur, but the sheet still has a name in Piket", data.warnings[0])
 
     def test_only_blank_cells_are_filled(self):
         # apply() itself asserts that nothing is overwritten.

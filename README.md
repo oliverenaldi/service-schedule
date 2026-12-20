@@ -33,12 +33,12 @@ Both commands give the same schedule, as long as the sheet and the text files st
 |-------|-------------------|
 | `Penelaahan Alkitab` | Leader, Musik, Piket |
 | `Kebaktian` | Liturgis, Musik, Multimedia, Akomodasi, Masak, Piket |
-| `Retret`, `Bible Camp Pemuridan` | `-` everywhere |
+| `Libur`, `Retret`, `Bible Camp Pemuridan` | `-` everywhere |
 | empty | The 1st, 3rd and 5th Saturday of the month become Penelaahan Alkitab, the others Kebaktian |
 
 - Roles an event doesn't need get `-`.
 - **Preacher** of a Kebaktian is always yours to enter. If it is someone from `sheet_config.txt`, that person gets no other role that day, and doesn't lead within the minimum gap before or after. Guest preachers are ignored.
-- **Catatan** is not assigned (it only gets `-` for a Retret or Bible Camp).
+- **Catatan** is not assigned (it only gets `-` when there is no service).
 - A Saturday without a row gets a new row, and a year without a tab gets a new tab, with formatting and dropdowns copied from existing rows.
 
 ### Changing the schedule

@@ -23,7 +23,7 @@ NOBODY = "-"
 # uses. Any other event needs none.
 EVENT_WEEK = {"Penelaahan Alkitab": "odd", "Kebaktian": "even"}
 # Events where nobody serves: every entry becomes "-".
-NO_SERVICE_EVENTS = {"Retret", "Bible Camp Pemuridan"}
+NO_SERVICE_EVENTS = {"Libur", "Retret", "Bible Camp Pemuridan"}
 WEEK_EVENT = {week: event for event, week in EVENT_WEEK.items()}
 
 ROLE_COLUMN = {
@@ -204,6 +204,14 @@ def read_tabs(read, write, roles, names, start, end, history_weeks, default_week
         in_range = row.date >= start
         if in_range:
             data.weeks[row.date] = week
+            if event in NO_SERVICE_EVENTS:
+                names_left = [c for c in dict.fromkeys(ROLE_COLUMN.values())
+                              if row.get(c) not in ("", NOBODY)]
+                if names_left:
+                    data.warnings.append(
+                        f"{format_date(row.date)} is {event}, but the sheet still has a name in "
+                        f"{', '.join(names_left)}. Empty the cell if nobody serves."
+                    )
 
         for role, cfg in roles.items():
             column = ROLE_COLUMN.get(role)
