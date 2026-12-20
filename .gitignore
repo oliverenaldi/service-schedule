@@ -1,5 +1,7 @@
-schedule_output.csv
-previous_schedules/*
-!previous_schedules/.gitkeep
+# Private: sheet link, full names, absences and the Google key
+sheet_config.txt
+unavailability.txt
+service_account*.json
+
+.venv/
 __pycache__/
-*.xlsx

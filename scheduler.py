@@ -1,17 +1,21 @@
-import re
-import csv
+"""Fills in the church service schedule in Google Sheets, one quarter at a time.
+
+Without options it only previews. With --write it fills in the sheet.
+"""
+import argparse
 import random
+import re
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from openpyxl import load_workbook
+
+import sheets
 
 BASE_DIR = Path(__file__).parent
 ROSTERS_DIR = BASE_DIR / "rosters"
-PREVIOUS_DIR = BASE_DIR / "previous_schedules"
 CONFIG_FILE = BASE_DIR / "config.txt"
 GROUPS_FILE = BASE_DIR / "groups.txt"
 UNAVAIL_FILE = BASE_DIR / "unavailability.txt"
-OVERRIDES_FILE = BASE_DIR / "overrides.txt"
 
 
 def parse_config():
@@ -79,113 +83,26 @@ def parse_unavailability():
     if not UNAVAIL_FILE.exists():
         return unavail
     with open(UNAVAIL_FILE) as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            name, dates_str = line.split(":", 1)
-            name = name.strip()
-            if name not in unavail:
-                unavail[name] = set()
-            for part in dates_str.split(","):
-                part = part.strip()
-                if " to " in part:
-                    s, e = part.split(" to ")
-                    sd = datetime.strptime(s.strip(), "%Y-%m-%d").date()
-                    ed = datetime.strptime(e.strip(), "%Y-%m-%d").date()
-                    d = sd
-                    while d <= ed:
-                        unavail[name].add(d)
-                        d += timedelta(days=1)
-                else:
-                    unavail[name].add(datetime.strptime(part, "%Y-%m-%d").date())
-    return unavail
-
-
-def parse_overrides(roles):
-    """Returns {(date, role): candidate} for one-off locked-in assignments.
-
-    Raises ValueError on malformed lines, unknown roles, non-Saturday dates,
-    or duplicate overrides for the same role/date.
-    """
-    overrides = {}
-    if not OVERRIDES_FILE.exists():
-        return overrides
-    with open(OVERRIDES_FILE) as f:
         for lineno, line in enumerate(f, start=1):
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            parts = [p.strip() for p in line.split(":")]
-            if len(parts) != 3 or not all(parts):
-                raise ValueError(
-                    f"overrides.txt line {lineno}: expected 'role: YYYY-MM-DD: name', got: {line}"
-                )
-            role, date_str, name = parts
-            if role not in roles:
-                raise ValueError(f"overrides.txt line {lineno}: unknown role '{role}'")
             try:
-                date = datetime.strptime(date_str, "%Y-%m-%d").date()
+                name, dates_str = line.split(":", 1)
+                dates = unavail.setdefault(name.strip(), set())
+                for part in re.split(r",|\band\b", dates_str):
+                    first, _, last = part.partition(" to ")
+                    d = datetime.strptime(first.strip(), "%Y-%m-%d").date()
+                    end = datetime.strptime((last or first).strip(), "%Y-%m-%d").date()
+                    while d <= end:
+                        dates.add(d)
+                        d += timedelta(days=1)
             except ValueError:
-                raise ValueError(f"overrides.txt line {lineno}: invalid date '{date_str}'")
-            if date.weekday() != 5:
-                raise ValueError(f"overrides.txt line {lineno}: {date_str} is not a Saturday")
-            key = (date, role)
-            if key in overrides:
                 raise ValueError(
-                    f"overrides.txt line {lineno}: duplicate override for role '{role}' on {date_str}"
+                    f"unavailability.txt line {lineno}: expected 'Name: YYYY-MM-DD, "
+                    f"YYYY-MM-DD to YYYY-MM-DD', got: {line}"
                 )
-            overrides[key] = name
-    return overrides
-
-
-def load_previous_schedules(roles):
-    """Returns {role: {candidate: [list of dates served]}}"""
-    history = {role: {} for role in roles}
-    if not PREVIOUS_DIR.exists():
-        return history
-
-    def process_rows(headers, rows):
-        date_col = 0
-        role_cols = {}
-        for i, h in enumerate(headers):
-            if h and h.strip().lower() == "date":
-                date_col = i
-            elif h and h.strip().lower().replace(" ", "-") in roles:
-                role_cols[h.strip().lower().replace(" ", "-")] = i
-        for row in rows:
-            date_val = row[date_col]
-            if isinstance(date_val, datetime):
-                date_val = date_val.date()
-            elif isinstance(date_val, str) and date_val.strip():
-                try:
-                    date_val = datetime.strptime(date_val.strip(), "%Y-%m-%d").date()
-                except ValueError:
-                    continue
-            else:
-                continue
-            for role, col in role_cols.items():
-                if col < len(row) and row[col]:
-                    candidate = str(row[col]).strip()
-                    if candidate:
-                        if candidate not in history[role]:
-                            history[role][candidate] = []
-                        history[role][candidate].append(date_val)
-
-    for f in sorted(PREVIOUS_DIR.iterdir()):
-        if f.suffix == ".csv":
-            with open(f, newline="", encoding="utf-8") as csvfile:
-                reader = csv.reader(csvfile)
-                headers = next(reader)
-                process_rows(headers, list(reader))
-        elif f.suffix == ".xlsx":
-            wb = load_workbook(f, read_only=True)
-            ws = wb.active
-            headers = [cell.value for cell in next(ws.iter_rows(min_row=1, max_row=1))]
-            process_rows(headers, list(ws.iter_rows(min_row=2, values_only=True)))
-            wb.close()
-
-    return history
+    return unavail
 
 
 def get_saturdays(start, end):
@@ -210,16 +127,13 @@ def saturday_week_number(date):
     return count
 
 
-def is_active_week(date, week_type):
-    """Check if a role is active on this Saturday based on week type."""
-    if week_type == "all":
-        return True
-    n = saturday_week_number(date)
-    if week_type == "odd":
-        return n % 2 == 1
-    if week_type == "even":
-        return n % 2 == 0
-    return True
+def default_week(date):
+    """Odd or even by position in the month, for dates the sheet says nothing about."""
+    return "odd" if saturday_week_number(date) % 2 == 1 else "even"
+
+
+def warn(message):
+    print(f"Warning: {message}", file=sys.stderr)
 
 
 def get_sibling_roles(role, roles):
@@ -230,190 +144,183 @@ def get_sibling_roles(role, roles):
     return [r for r in roles if r != role and roles[r].get("service_type") == st]
 
 
-def schedule(roles, start, end, groups, unavail, history, overrides=None):
-    if overrides is None:
-        overrides = {}
+def schedule(roles, start, end, groups, unavail, sheet):
+    """Returns ({date: {role: candidate, or "" if nobody is eligible}}, saturdays).
+
+    sheet is a sheets.SheetData: the history, and what people already entered for
+    these dates. Those entries are kept even if they conflict; that only warns.
+    """
     saturdays = get_saturdays(start, end)
     saturday_set = set(saturdays)
-    for (odate, orole) in overrides:
-        if odate not in saturday_set:
-            raise ValueError(
-                f"overrides.txt: {odate} for role '{orole}' is outside the scheduling range"
-            )
-    schedule_result = {date: {} for date in saturdays}
+    rosters = {role: parse_roster(role) for role in roles}
 
-    # Track last assignment date per role per candidate
-    last_assigned = {}
-    for role in roles:
-        last_assigned[role] = {}
-        if role in history:
-            for cand, dates in history[role].items():
-                if dates:
-                    last_assigned[role][cand] = max(dates)
+    # The sheet can hold entries on other weekdays (e.g. Christmas Eve). They are
+    # never filled in, but they do count for gaps.
+    all_dates = sorted(saturday_set | {d for d, _ in sheet.pins})
+    result = {date: {} for date in all_dates}
 
-    # Track total assignment count per service_type for load balancing
-    total_count = {}
-    for role in roles:
-        total_count[role] = {}
-        if role in history:
-            for cand, dates in history[role].items():
-                total_count[role][cand] = len(dates)
+    # Dates each candidate is already entered for, so that auto-assignment also
+    # keeps its distance from entries later in the quarter.
+    pinned_dates = {}
+    for (d, role), cand in sheet.pins.items():
+        pinned_dates.setdefault((role, cand), []).append(d)
 
-    for date in saturdays:
-        used_individuals = set()  # individuals used today (hard constraint)
-        used_groups = set()  # group names used today (hard constraint)
+    # Per role and candidate: the last date served, and how often
+    last_assigned = {
+        role: {cand: max(dates) for cand, dates in sheet.history[role].items()} for role in roles
+    }
+    total_count = {
+        role: {cand: len(dates) for cand, dates in sheet.history[role].items()} for role in roles
+    }
 
-        # Apply locked-in overrides for this date first, before the algorithm runs.
-        date_overrides = {role: cand for (d, role), cand in overrides.items() if d == date}
-        for role, cand in date_overrides.items():
-            cfg = roles[role]
-            if cfg["type"] == "individual" and cand in unavail and date in unavail[cand]:
-                raise ValueError(
-                    f"Override conflict: {cand} is marked unavailable on {date} but pinned to {role}"
-                )
-            if cfg["type"] == "individual" and cand in used_individuals:
-                raise ValueError(
-                    f"Override conflict: {cand} is already assigned another role on {date}"
-                )
-            if cfg["type"] == "group" and cand in used_groups:
-                raise ValueError(
-                    f"Override conflict: group {cand} is already assigned another role on {date}"
-                )
+    for date in all_dates:
+        named_today = set()  # people serving today by name
+        used_groups = set()  # groups serving today
+        group_members = set()  # people whose group serves today
+        cooking_today = set()  # the part of group_members whose group does masak
 
-            schedule_result[date][role] = cand
+        def assign(role, cand):
+            result[date][role] = cand
             last_assigned[role][cand] = date
             total_count[role][cand] = total_count[role].get(cand, 0) + 1
-
-            if cfg["type"] == "individual":
-                used_individuals.add(cand)
-            elif cfg["type"] == "group":
+            if roles[role]["type"] == "individual":
+                named_today.add(cand)
+            else:
                 used_groups.add(cand)
-                if cand in groups:
-                    for m in groups[cand]:
-                        used_individuals.add(m)
+                group_members.update(groups.get(cand, []))
+                if role == "masak":
+                    cooking_today.update(groups.get(cand, []))
 
-        # Sort roles by number of eligible candidates (most constrained first)
-        # Hidden roles (e.g. pembawa-khotbah) are never auto-assigned; they only
-        # get a value through overrides.txt, and only feed sibling gap/count tracking.
-        active_roles = [
+        # Start with what is already in the sheet.
+        pins = {role: cand for (d, role), cand in sheet.pins.items() if d == date}
+        for role, cand in pins.items():
+            if roles[role]["type"] == "individual":
+                if date in unavail.get(cand, ()):
+                    warn(f"In the sheet, {cand} is {role} on {date}, but is marked unavailable")
+                if cand in named_today:
+                    warn(f"In the sheet, {cand} has more than one role on {date}")
+            elif cand in used_groups:
+                warn(f"In the sheet, {cand} has more than one role on {date}")
+            assign(role, cand)
+
+        # Hidden roles (pembawa-khotbah) are never auto-assigned. They only get a
+        # value from the sheet, and count for the gaps of their sibling roles.
+        week = sheet.weeks.get(date, default_week(date))
+        open_roles = [
             r for r in roles
-            if is_active_week(date, roles[r]["week"]) and r not in date_overrides and not roles[r]["hidden"]
+            if date in saturday_set and sheets.is_needed(roles[r], week) and r not in pins
+            and (date, r) not in sheet.blocked and not roles[r]["hidden"]
         ]
-        role_order = sorted(active_roles, key=lambda r: len(parse_roster(r)))
-
-        for role in role_order:
-            cfg = roles[role]
-            candidates = parse_roster(role)
-            min_gap_days = cfg["min_gap"] * 7
-            siblings = get_sibling_roles(role, roles)
+        # Smallest roster first, because it has the fewest alternatives.
+        for role in sorted(open_roles, key=lambda r: len(rosters[r])):
+            individual = roles[role]["type"] == "individual"
+            min_gap_days = roles[role]["min_gap"] * 7
+            related = [role, *get_sibling_roles(role, roles)]
             eligible = []
+            fallback = []  # free, except that their group has a duty today
 
-            for cand in candidates:
-                # Unavailability only blocks individual assignments, not groups
-                if cfg["type"] == "individual" and cand in unavail and date in unavail[cand]:
-                    continue
-
-                # Hard: individual not already used today
-                if cfg["type"] == "individual" and cand in used_individuals:
-                    continue
-
-                # Hard: group not already used today in another role
-                if cfg["type"] == "group" and cand in used_groups:
-                    continue
-
-                # Check gap for this role
-                if cand in last_assigned[role]:
-                    days_since = (date - last_assigned[role][cand]).days
-                    if days_since < min_gap_days:
+            for cand in rosters[role]:
+                if individual:
+                    # Being away only excuses the person, not their group.
+                    if date in unavail.get(cand, ()) or cand in named_today | cooking_today:
                         continue
-
-                # Check gap across sibling roles (shared service_type)
-                gap_violated = False
-                for sib in siblings:
-                    if cand in last_assigned.get(sib, {}):
-                        days_since = (date - last_assigned[sib][cand]).days
-                        if days_since < min_gap_days:
-                            gap_violated = True
-                            break
-                if gap_violated:
+                elif cand in used_groups:
                     continue
+                if any(
+                    cand in last_assigned[r] and (date - last_assigned[r][cand]).days < min_gap_days
+                    for r in related
+                ):
+                    continue
+                if any(
+                    0 < (d - date).days < min_gap_days
+                    for r in related
+                    for d in pinned_dates.get((r, cand), [])
+                ):
+                    continue
+                if individual and cand in group_members:
+                    fallback.append(cand)
+                else:
+                    eligible.append(cand)
 
-                eligible.append(cand)
+            def score(cand):
+                """Fewest turns first, then longest ago, then random."""
+                count = sum(total_count[r].get(cand, 0) for r in related)
+                served = [last_assigned[r][cand] for r in related if cand in last_assigned[r]]
+                days_since = (date - max(served)).days if served else 9999
+                return count, -days_since, random.random()
 
-            if not eligible:
-                schedule_result[date][role] = ""
-                continue
+            if eligible or fallback:
+                assign(role, min(eligible or fallback, key=score))
+            else:
+                result[date][role] = ""
 
-            # Score: combine counts across sibling roles for load balancing
-            def score(cand, _role=role, _siblings=siblings):
-                count = total_count[_role].get(cand, 0)
-                for sib in _siblings:
-                    count += total_count.get(sib, {}).get(cand, 0)
-                # Longest since last across role + siblings
-                last = None
-                if cand in last_assigned[_role]:
-                    last = last_assigned[_role][cand]
-                for sib in _siblings:
-                    if cand in last_assigned.get(sib, {}):
-                        sib_last = last_assigned[sib][cand]
-                        if last is None or sib_last > last:
-                            last = sib_last
-                days_since = (date - last).days if last else 9999
-                return (count, -days_since, random.random())
-
-            eligible.sort(key=score)
-            chosen = eligible[0]
-            schedule_result[date][role] = chosen
-            last_assigned[role][chosen] = date
-            total_count[role][chosen] = total_count[role].get(chosen, 0) + 1
-
-            # Mark used
-            if cfg["type"] == "individual":
-                used_individuals.add(chosen)
-            elif cfg["type"] == "group":
-                used_groups.add(chosen)
-                # Soft: mark group members as used individually
-                if chosen in groups:
-                    for m in groups[chosen]:
-                        used_individuals.add(m)
-
-    return schedule_result, saturdays
+    return result, saturdays
 
 
-def write_output(schedule_result, saturdays, roles, overrides=None):
-    import csv
+def run(write=False):
+    roles, start, end, seed = parse_config()
+    groups, unavail = parse_groups(), parse_unavailability()
+    read_id, write_id, history_weeks, names = sheets.load_sheet_config()
+    source = sheets.connect(read_id, "read_from")
+    read = sheets.fetch_tabs(source, start, end, history_weeks)
+    if not read:
+        raise sheets.SheetError("The read_from spreadsheet has no tab named after a year in range")
+    if write_id == read_id:
+        target, tabs = source, read
+    else:
+        target = sheets.connect(write_id, "write_to")
+        tabs = sheets.fetch_tabs(target, start, end, history_weeks)
+    print(f"Reading history from: {source.title}")
+    print(f"Filling in:           {target.title}")
+    data = sheets.read_tabs(read, tabs, roles, names, start, end, history_weeks, default_week)
+    for message in data.warnings:
+        warn(message)
 
-    if overrides is None:
-        overrides = {}
-    # Hidden roles don't get a column - they only exist to feed sibling gap/count
-    # tracking for another service_type when pinned via overrides.txt.
-    role_list = [r for r in roles if not roles[r]["hidden"]]
-    headers = ["Date"] + role_list
+    # Seeded only now: the Google libraries draw random numbers too, which would
+    # make --write differ from the preview.
+    random.seed(seed)
+    result, saturdays = schedule(roles, start, end, groups, unavail, data)
 
-    csv_path = BASE_DIR / "schedule_output.csv"
-    with open(csv_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(headers)
-        for date in saturdays:
-            row = [date.strftime("%Y-%m-%d")]
-            for role in role_list:
-                val = schedule_result[date].get(role, "")
-                if not is_active_week(date, roles[role]["week"]) and (date, role) not in overrides:
-                    val = ""
-                row.append(val if val else "")
-            writer.writerow(row)
-    print(f"Schedule saved to: {csv_path}")
+    for date in saturdays:
+        for role, cand in result[date].items():
+            if not cand:
+                warn(f"Nobody is eligible for {role} on {date}, so it stays blank")
+
+    skipped = {}
+    for date, role in sorted(data.blocked):
+        if not roles[role]["hidden"]:
+            skipped.setdefault(date, []).append(sheets.ROLE_COLUMN[role])
+    if skipped:
+        print("\nSkipped, because the sheet has '-' there (nobody on purpose):")
+        for date, columns in skipped.items():
+            print(f"  {sheets.format_date(date):>10}  {', '.join(columns)}")
+        print("To have these filled in, empty the cells (Delete key) and run this again.")
+
+    requests, summary = sheets.build_requests(
+        tabs, result, saturdays, roles, names, data, default_week, read[-1].columns
+    )
+    if not requests:
+        print("\nNothing to fill in: no role has an empty cell in this date range.")
+        return
+    print("\n" + "\n".join(summary))
+    if write:
+        target.batch_update({"requests": requests})
+        print("\nWritten to the sheet.")
+    else:
+        print("\nPreview only, the sheet was not changed. Add --write to fill it in.")
 
 
 def main():
-    roles, start, end, seed = parse_config()
-    random.seed(seed)
-    groups = parse_groups()
-    unavail = parse_unavailability()
-    overrides = parse_overrides(roles)
-    history = load_previous_schedules(roles)
-    result, saturdays = schedule(roles, start, end, groups, unavail, history, overrides)
-    write_output(result, saturdays, roles, overrides)
+    parser = argparse.ArgumentParser(
+        description="Preview the schedule for the dates in config.txt, or fill it in."
+    )
+    parser.add_argument("--write", action="store_true", help="fill in the empty cells of the sheet")
+    parser.add_argument("--sheet", action="store_true", help=argparse.SUPPRESS)  # former name of the preview
+    args = parser.parse_args()
+    try:
+        run(write=args.write)
+    except (sheets.SheetError, ValueError) as e:
+        sys.exit(f"Error: {e}")
 
 
 if __name__ == "__main__":

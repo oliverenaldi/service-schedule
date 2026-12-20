@@ -1,174 +1,141 @@
 # jadwal-pelayanan
 
-Automated church service schedule generator. Assigns people and groups to service roles across a 3-month period while respecting spacing, availability, and load balancing constraints.
+Fills in the church service schedule in Google Sheets, one quarter at a time. It reads who served before, keeps everything you already entered, and fills the empty cells fairly.
 
-## Features
+## Every quarter
 
-- **Configurable roles** — individual or group-based, with custom minimum gaps
-- **Week alternation** — roles can be assigned to odd weeks (1st, 3rd, 5th Saturday), even weeks (2nd, 4th), or all weeks
-- **Service type grouping** — related roles (e.g., `pemimpin-pa-besar` and `pemimpin-ibadah`) share gap enforcement
-- **No duplicate assignments** — a person or group can only serve in one role per Saturday
-- **Unavailability** — block specific people from specific dates, including multiple ranges per person (does not affect their group's assignment)
-- **Locked-in overrides** — pin a specific person to a specific role/date; conflicts are flagged, not silently applied
-- **Hidden roles** — pseudo-roles set only via overrides, with no output column, that still feed a `service_type`'s gap/count tracking
-- **Load balancing** — distributes assignments evenly across candidates
-- **Previous schedule continuity** — reads prior schedules to maintain proper spacing across quarters
-- **Reproducible & re-rollable** — configurable seed; change it to get a different arrangement
+1. **In the sheet**, set **Acara** for each Saturday and enter the **Preacher** names you know.
+2. **In `config.txt`**, set `scheduling_start` and `scheduling_end`.
+3. **In `unavailability.txt`**, enter who is away and when.
+4. **Preview.** This never changes the sheet:
 
-## Requirements
+   ```bash
+   .venv/bin/python scheduler.py
+   ```
 
-- Python 3.10+
-- `openpyxl` (only needed if using `.xlsx` previous schedules)
+5. **Fill in the sheet:**
 
-```bash
-pip install openpyxl
-```
+   ```bash
+   .venv/bin/python scheduler.py --write
+   ```
 
-## Quick Start
+Both commands give the same schedule, as long as the sheet and the text files stay the same.
 
-1. Edit the files in `rosters/` with your people/groups
-2. Edit `groups.txt` with group membership
-3. Edit `unavailability.txt` with date blackouts
-4. Edit `config.txt` with your date range, roles, and seed
-5. (Optional) Place prior schedule files in `previous_schedules/`
-6. (Optional) Add locked-in assignments to `overrides.txt`
-7. Run:
+## How it reads the sheet
 
-```bash
-python scheduler.py
-```
+| Cell | Meaning |
+|------|---------|
+| a name | Kept, never overwritten. Counts for gaps and fair turns |
+| `-` | Nobody, on purpose. Left alone |
+| empty | Filled in by the scheduler |
 
-Output: `schedule_output.csv` — open in Excel or import to Google Sheets.
+| Acara | What is filled in |
+|-------|-------------------|
+| `Penelaahan Alkitab` | Leader, Musik, Piket |
+| `Kebaktian` | Liturgis, Musik, Multimedia, Akomodasi, Masak, Piket |
+| `Retret`, `Bible Camp Pemuridan` | `-` everywhere |
+| empty | The 1st, 3rd and 5th Saturday of the month become Penelaahan Alkitab, the others Kebaktian |
 
-## File Structure
+- Roles an event doesn't need get `-`.
+- **Preacher** of a Kebaktian is always yours to enter. If it is someone from `sheet_config.txt`, that person gets no other role that day, and doesn't lead within the minimum gap before or after. Guest preachers are ignored.
+- **Catatan** is not assigned (it only gets `-` for a Retret or Bible Camp).
+- A Saturday without a row gets a new row, and a year without a tab gets a new tab, with formatting and dropdowns copied from existing rows.
 
-```
-├── scheduler.py              # main program
-├── config.txt                # configuration
-├── groups.txt                # group membership
-├── unavailability.txt        # date blackouts
-├── overrides.txt             # locked-in role/date assignments
-├── rosters/                  # one .txt file per role
-│   ├── pemimpin-pa-besar.txt
-│   ├── pemimpin-ibadah.txt
-│   ├── pemusik-pa-besar.txt
-│   ├── pemusik-ibadah.txt
-│   ├── piket.txt
-│   ├── masak.txt
-│   ├── akomodasi.txt
-│   └── multimedia.txt
-├── previous_schedules/       # prior .csv or .xlsx files (untracked, folder kept via .gitkeep)
-├── unit-tests/               # unit tests (python -m unittest discover -s unit-tests)
-└── schedule_output.csv       # generated output
-```
+### Changing the schedule
 
-## Configuration
+- **One person:** pick another name in the sheet.
+- **Let it choose again:** empty the cells with the Delete key, then run it again. Choosing `-` doesn't work, because that means "nobody".
+- **A different arrangement:** change `seed` in `config.txt` before writing. This only matters when several people are equally suitable, so sometimes nothing changes.
+- **A different event:** after changing Acara, empty the rest of that row's cells too.
+
+If nobody is available for a role, it stays empty and you get a warning.
+
+## Rules
+
+| Rule | |
+|------|---|
+| One role per person per day, and one per group | Always |
+| Minimum gap in weeks for the same role or a related one (e.g. Leader, Liturgis and Preacher) | Always |
+| Nobody is assigned on a date they are away. Their group can still serve | Always |
+| If the Masak group is already known, its members get no other role that day | Always |
+| Members of the Piket group get no other role that day | If possible |
+| Fewest turns first, then longest ago | If possible |
+
+Names you enter yourself are kept even if they break a rule. You get a warning if someone is away or has two roles on one day.
+
+**Not covered yet:** the scheduler may choose a Masak group that the liturgist or musician of that day belongs to. Check this in the preview.
+
+## Files
+
+| File | Contents |
+|------|----------|
+| `config.txt` | Dates, seed, and the rules for each role |
+| `unavailability.txt` | Who is away when. Private, not in git |
+| `groups.txt` | Members of each group |
+| `rosters/<role>.txt` | Who can do each role: one name per line, `#` to pause someone |
+| `sheet_config.txt` | Links to the sheets, and full names. Private, not in git |
+| `scheduler.py` | Chooses who serves when |
+| `sheets.py` | Reads and writes Google Sheets |
+| `unit-tests/` | Tests, which need no internet or Google key |
 
 ### config.txt
 
 ```
-# Date range
-scheduling_start: 2026-07-04
-scheduling_end: 2026-09-26
-
-# Change seed to get a different arrangement
+scheduling_start: 2027-01-01
+scheduling_end: 2027-03-31
 seed: 42
 
-# Role definitions
-# format: role-name: min_gap=<weeks>, type=<individual|group>, week=<odd|even|all>, service_type=<name>
-pemimpin-pa-besar: min_gap=4, type=individual, week=odd, service_type=pemimpin
 pemimpin-ibadah: min_gap=4, type=individual, week=even, service_type=pemimpin
 piket: min_gap=2, type=group, week=all
-masak: min_gap=2, type=group, week=even
 ```
 
-| Field | Description |
-|-------|-------------|
-| `min_gap` | Minimum weeks between assignments for the same person/group |
-| `type` | `individual` (one person) or `group` (one group name) |
-| `week` | `odd` (1st/3rd/5th Sat), `even` (2nd/4th Sat), or `all` |
-| `service_type` | Optional. Roles sharing this value enforce gaps across each other |
-| `hidden` | Optional, default `false`. No output column, never auto-assigned — only settable via `overrides.txt`, still counts toward its `service_type` siblings' gaps |
+| Field | Meaning |
+|-------|---------|
+| `min_gap` | Minimum weeks between two turns |
+| `type` | `individual` or `group` |
+| `week` | `odd` = Penelaahan Alkitab, `even` = Kebaktian, `all` = both |
+| `service_type` | Optional. Roles with the same value share their gaps and turns |
+| `hidden` | Optional. `true` = never chosen by the scheduler, only entered by you (Preacher) |
 
-### rosters/\<role-name\>.txt
-
-One candidate per line. For group-type roles, list group names. For individual-type roles, list person names.
-
-```
-# rosters/pemimpin-pa-besar.txt
-Steffen
-Aldi
-Danny
-```
-
-```
-# rosters/piket.txt
-Group 1
-Group 2
-Group 3
-```
-
-### groups.txt
-
-Maps group names to their members. Used to prevent a person from being individually assigned on the same day their group is serving.
-
-```
-Group 1: Wynnona, Toni, Wira, Trevor, Winston S, Andrew, Ellin M
-Group 2: Aldi, Erico, Reynold, Nina, Beatrix, Jason, Kelly
-```
+Keep the fields in this order. Each role belongs to a column of the sheet, listed in `ROLE_COLUMN` in `sheets.py`.
 
 ### unavailability.txt
 
-Block specific people/groups from specific dates. Supports single dates and ranges.
+Create this file yourself. Without it, everyone counts as available.
 
 ```
-Toni: 2026-07-04 to 2026-09-26
-John: 2026-08-01, 2026-08-08
+Anna: 2027-01-30, 2027-02-20
+Budi: 2027-02-15 to 2027-03-15, 2027-03-27
 ```
 
-Note: If a person is unavailable, their **group** can still be assigned — only the individual is excused from individual roles.
+### sheet_config.txt
 
-### overrides.txt
+Copy `sheet_config.example.txt` to get started.
 
-Lock a specific person into a specific role/date. The scheduler won't reassign it, and it still counts toward that person's history for future gap/load-balancing.
+- `read_from`: the sheet with past schedules.
+- `write_to`: the sheet to fill in. Earlier quarters in it count as history too. Without it, `read_from` is used for both.
+- `history_weeks`: how far back to look.
+- One line per person: the name used in `rosters/`, then the full name in the sheet, then any other spellings.
 
-```
-multimedia: 2026-09-05: Oliver
-pembawa-khotbah: 2026-08-15: Steffen
-```
+For a new year in a separate file, use *File > Make a copy* in Google Sheets to keep the dropdowns, and empty the copied rows. Then set `read_from` to the old file and `write_to` to the new one.
 
-- If the pin conflicts with unavailability or double-books someone already assigned that day, the run **stops with an error** — it never silently overrides or skips.
-- A pin on an off-parity week (e.g. an odd-only role pinned to an even Saturday) is honored, not treated as a conflict.
-- Works with `hidden` roles too (see `config.txt`) — e.g. `pembawa-khotbah` above has no output column but still gaps out its `pemimpin` siblings.
+## Setup (once)
 
-### previous_schedules/
+1. [Create a Google Cloud project](https://console.cloud.google.com/projectcreate) and enable the [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com) in it.
+2. Under [Service Accounts](https://console.cloud.google.com/iam-admin/serviceaccounts), create one. Open it and choose *Keys > Add key > Create new key > JSON*.
+3. Save that file as `~/.config/gspread/service_account.json`. Treat it like a password.
+4. Share the sheets with the service account's email address: **Editor** for `write_to`, and at least **Viewer** for `read_from`.
+5. Copy `sheet_config.example.txt` to `sheet_config.txt` and fill it in.
+6. Install the Google Sheets library (needs Python 3.10 or newer):
 
-Drop `.csv` or `.xlsx` files from prior quarters here. The scheduler reads them to:
-- Enforce gaps across the quarter boundary
-- Balance load considering prior assignments
+   ```bash
+   python3 -m venv --without-pip .venv && python3 -m pip --python .venv/bin/python install gspread
+   ```
 
-Files must have a `Date` column and role-name columns matching `config.txt`.
-
-## Changing the Schedule
-
-Don't like the generated arrangement? Change the `seed` value in `config.txt` and re-run. Each seed produces a deterministic but different schedule.
-
-## Constraints Summary
-
-| Constraint | Type | Description |
-|-----------|------|-------------|
-| One role per person per day | Hard | A person appears at most once per Saturday |
-| One role per group per day | Hard | A group name appears at most once per Saturday |
-| Minimum gap | Hard | Weeks between same person/group in same role (or sibling roles) |
-| Unavailability | Hard | Blocked dates for individuals |
-| Override conflict | Hard | A pin conflicting with unavailability or double-booking stops the run |
-| Group member conflict | Soft | If a group is assigned, its members are preferably not assigned individually |
-| Load balancing | Soft | Prefer candidates with fewer total assignments |
-
-## Testing
+## Tests
 
 ```bash
-python -m unittest discover -s unit-tests
+.venv/bin/python -m unittest discover -s unit-tests
 ```
 
 ## License

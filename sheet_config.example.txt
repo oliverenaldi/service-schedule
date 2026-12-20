@@ -1,0 +1,18 @@
+# Copy this file to sheet_config.txt and fill it in. sheet_config.txt is ignored
+# by git, because this repository is public.
+
+# Spreadsheet with the past schedules. It is only read, unless it is also the one
+# written to.
+read_from: https://docs.google.com/spreadsheets/d/YOUR_SPREADSHEET_ID/edit
+
+# Spreadsheet to fill in. Names already entered there for the new dates are kept.
+# Leave this commented out to use the read_from spreadsheet for both.
+# write_to: https://docs.google.com/spreadsheets/d/ANOTHER_SPREADSHEET_ID/edit
+
+# How far back to read for gaps and load balancing
+history_weeks: 26
+
+# Roster name: full name in the sheet, other spellings
+# Only people on a roster (or who sometimes preach) are needed.
+Anna: Anna Example
+Budi: Budi Contoh, Contoh Budi
